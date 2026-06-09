@@ -29,5 +29,8 @@ pydantic>=2.5.0
 # Retry logic
 tenacity>=8.2.0
 
+# Browser automation for SSRN browser-assisted downloads
+selenium>=4.20.0
+
 # Type hints (for older Python)
 typing-extensions>=4.8.0;python_version<"3.10"

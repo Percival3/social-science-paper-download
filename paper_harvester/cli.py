@@ -346,13 +346,15 @@ def discover(ctx, journal_id, platform, discover_all, from_year, until_year, dry
 @click.option('--mirror', '-m', help='Use specific mirror URL')
 @click.option('--force', is_flag=True, help='Re-download existing files')
 @click.option('--official-only', is_flag=True, help='Use official source rules only; do not fall back to Sci-Hub')
-@click.option('--browser-assist', is_flag=True, help='Use your normal browser as a batch SSRN PDF download assist before Sci-Hub fallback')
+@click.option('--browser-assist', is_flag=True, help='Use Selenium as a batch SSRN PDF download assist before Sci-Hub fallback')
+@click.option('--browser', type=click.Choice(['edge', 'chrome', 'auto']), default='edge', show_default=True, help='Browser used by Selenium for SSRN browser assist')
+@click.option('--browser-profile-dir', type=click.Path(file_okay=False), help='Dedicated Selenium browser profile directory for SSRN browser assist')
 @click.option(
     '--browser-download-dir',
-    type=click.Path(exists=True, file_okay=False),
-    help='Directory where the browser saves PDFs (defaults to ~/Downloads)',
+    type=click.Path(file_okay=False),
+    help='Directory where Selenium saves SSRN PDFs (defaults to DATA_DIR/tmp/ssrn_selenium_downloads)',
 )
-@click.option('--browser-timeout', type=int, default=180, show_default=True, help='Seconds to wait for browser-assisted PDF')
+@click.option('--browser-timeout', type=int, default=180, show_default=True, help='Seconds to wait for Selenium-assisted SSRN PDF')
 @click.pass_context
 def download(
     ctx,
@@ -367,6 +369,8 @@ def download(
     force,
     official_only,
     browser_assist,
+    browser,
+    browser_profile_dir,
     browser_download_dir,
     browser_timeout,
 ):
@@ -450,6 +454,8 @@ def download(
             browser_assist=browser_assist,
             browser_download_dir=Path(browser_download_dir) if browser_download_dir else None,
             browser_timeout=browser_timeout,
+            browser=browser,
+            browser_profile_dir=Path(browser_profile_dir) if browser_profile_dir else None,
             progress_callback=progress_callback,
         )
     
