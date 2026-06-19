@@ -6,6 +6,7 @@
 # Data directory (contains downloaded PDFs and database)
 data/
 !data/.gitkeep
+ssrn-pdf-downloader/papers/
 
 # Local merged journal catalog; share the split journal lists instead
 期刊列表分组/期刊列表_260511_zpc.xlsx

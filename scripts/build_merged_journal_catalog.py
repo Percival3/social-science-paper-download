@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 BASE = Path(__file__).resolve().parents[1] / "期刊列表分组" / "期刊列表分组"
-OUT = Path(__file__).resolve().parents[1] / "期刊列表分组" / "期刊列表合并.xlsx"
+OUT = Path(__file__).resolve().parents[1] / "期刊列表分组" / "期刊列表_260511_zpc.xlsx"
 
 # 输出顺序：与 README 大类相近，其余按英文名；工作论文置末
 FILE_ORDER = [
@@ -17,34 +17,34 @@ FILE_ORDER = [
     "informs_journals_6.xlsx",
     "mit_press_journals_2.xlsx",
     "oup_journals_23.xlsx",
-    "sage_journals_20.xlsx",
-    "sciencedirect_journals_45.xlsx",
+    "sage_journals_21.xlsx",
+    "sciencedirect_journals_46.xlsx",
     "springer_journals_19.xlsx",
     "tandfonline_journals_15.xlsx",
     "uchicago_journals_9.xlsx",
     "uwpress_journals_2.xlsx",
     "wiley_journals_50.xlsx",
-    "other_journals_14.xlsx",
-    "working_papers_1.xlsx",
+    "other_journals_15.xlsx",
+    "working_papers_2.xlsx",
 ]
 
 PUBLISHER_BY_FILE: dict[str, str] = {
-    "aea_journals_7.xlsx": "美国经济学会 (AEA)",
+    "aea_journals_7.xlsx": "AEA",
     "aom_journals_2.xlsx": "Academy of Management",
     "cambridge_journals_9.xlsx": "Cambridge University Press",
     "degruyter_journals_2.xlsx": "De Gruyter",
     "informs_journals_6.xlsx": "INFORMS",
     "mit_press_journals_2.xlsx": "MIT Press",
-    "other_journals_14.xlsx": "其他 / 散刊",
+    "other_journals_15.xlsx": "其他 / 散刊",
     "oup_journals_23.xlsx": "Oxford University Press",
-    "sage_journals_20.xlsx": "SAGE Publications",
-    "sciencedirect_journals_45.xlsx": "Elsevier / ScienceDirect",
+    "sage_journals_21.xlsx": "SAGE Publications",
+    "sciencedirect_journals_46.xlsx": "Elsevier / ScienceDirect",
     "springer_journals_19.xlsx": "Springer Nature",
     "tandfonline_journals_15.xlsx": "Taylor & Francis",
     "uchicago_journals_9.xlsx": "University of Chicago Press",
     "uwpress_journals_2.xlsx": "University of Wisconsin Press",
     "wiley_journals_50.xlsx": "Wiley",
-    "working_papers_1.xlsx": "工作论文",
+    "working_papers_2.xlsx": "工作论文",
 }
 
 
@@ -62,14 +62,18 @@ def main() -> None:
             raise SystemExit(f"Bad columns in {fname}: {list(df.columns)}")
         df = df.sort_values("ID", na_position="last")
         for _, r in df.iterrows():
+            source_id = int(r["ID"])
             title = str(r["期刊"]).strip() if pd.notna(r["期刊"]) else ""
             url = str(r["网址1 current issue"]).strip() if pd.notna(r["网址1 current issue"]) else ""
             if not title:
                 continue
-            rows.append({"出版社": pub, "期刊": title, "网址": url})
+            rows.append({"编号": source_id, "出版社": pub, "期刊": title, "网址": url})
 
     out_df = pd.DataFrame(rows)
-    out_df.insert(0, "编号", range(1, len(out_df) + 1))
+    duplicate_ids = out_df[out_df["编号"].duplicated(keep=False)]["编号"].tolist()
+    if duplicate_ids:
+        raise SystemExit(f"Duplicate IDs in split files: {sorted(set(duplicate_ids))}")
+    out_df = out_df.sort_values("编号")
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(OUT, engine="openpyxl") as w:

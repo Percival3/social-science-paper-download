@@ -18,8 +18,7 @@ from .config import Config
 from .database import Database, Mirror, Download, Paper
 from .download_result import DownloadResult
 from .official_sources import official_source_for_doi as _official_source_for_doi
-from .official_sources import SSRNSeleniumSession, try_official_source
-from .official_sources.ssrn import default_selenium_download_dir, default_selenium_profile_dir
+from .official_sources import try_official_source
 from .pdf_utils import calculate_sha256, inspect_local_pdf
 from .paths import (
     build_pdf_path,
@@ -616,12 +615,6 @@ class SciHubClient:
         self,
         doi: str,
         output_path: Path,
-        browser_assist: bool = False,
-        browser_download_dir: Optional[Path] = None,
-        browser_timeout: int = 180,
-        browser_session: Optional[Any] = None,
-        browser: str = "edge",
-        browser_profile_dir: Optional[Path] = None,
     ) -> Optional[SciHubResult]:
         """Try a supported official PDF source before falling back to Sci-Hub."""
         return try_official_source(
@@ -629,12 +622,6 @@ class SciHubClient:
             db=self.db,
             doi=doi,
             output_path=output_path,
-            browser_assist=browser_assist,
-            browser_download_dir=browser_download_dir,
-            browser_timeout=browser_timeout,
-            browser_session=browser_session,
-            browser=browser,
-            browser_profile_dir=browser_profile_dir,
         )
 
     def check_mirror(self, mirror_url: str) -> Tuple[bool, Optional[int], Optional[str]]:
@@ -719,12 +706,6 @@ class SciHubClient:
         preferred_mirror: Optional[str] = None,
         official_only: bool = False,
         skip_existing_file: bool = True,
-        browser_assist: bool = False,
-        browser_download_dir: Optional[Path] = None,
-        browser_timeout: int = 180,
-        browser_session: Optional[Any] = None,
-        browser: str = "edge",
-        browser_profile_dir: Optional[Path] = None,
     ) -> SciHubResult:
         """
         Download a paper from Sci-Hub.
@@ -739,11 +720,6 @@ class SciHubClient:
             skip_existing_file: If True, trust any valid existing output_path
                 as already downloaded. Normal batch downloads pass False and
                 only skip after a DOI-specific database match.
-            browser_assist: If True, use Selenium for SSRN downloads before
-                falling back to Sci-Hub.
-            browser_download_dir: Directory where Selenium saves SSRN PDFs.
-            browser_timeout: Seconds to wait for a Selenium-downloaded PDF.
-            
         Returns:
             SciHubResult object
         """
@@ -770,12 +746,6 @@ class SciHubClient:
         official_result = self._download_official_pdf(
             doi,
             output_path,
-            browser_assist=browser_assist,
-            browser_download_dir=browser_download_dir,
-            browser_timeout=browser_timeout,
-            browser_session=browser_session,
-            browser=browser,
-            browser_profile_dir=browser_profile_dir,
         )
         if official_result and official_result.success:
             return official_result
@@ -969,11 +939,6 @@ def download_papers(
     preferred_mirror: Optional[str] = None,
     skip_year_after_failed_volume: bool = False,
     official_only: bool = False,
-    browser_assist: bool = False,
-    browser_download_dir: Optional[Path] = None,
-    browser_timeout: int = 180,
-    browser: str = "edge",
-    browser_profile_dir: Optional[Path] = None,
     progress_callback=None,
 ) -> Dict[str, Any]:
     """
@@ -990,10 +955,6 @@ def download_papers(
             journal-year once one full volume in that year has no successful
             downloads.
         official_only: If True, do not fall back to Sci-Hub.
-        browser_assist: If True, use Selenium for SSRN downloads before
-            Sci-Hub fallback.
-        browser_download_dir: Directory where Selenium saves SSRN PDFs.
-        browser_timeout: Seconds to wait for a Selenium-downloaded PDF.
         progress_callback: Optional callback function(current, total, doi, success)
         
     Returns:
@@ -1037,24 +998,8 @@ def download_papers(
     volume_successes: Counter = Counter()
     skipped_years = set()
     success_path_owners: Dict[str, set[str]] = {}
-    browser_session: Optional[Any] = None
 
-    try:
-        if browser_assist and any(
-            (official_pdf_source_for_doi(doi) or {}).get("source") == "ssrn-official"
-            for doi, _ in entries
-        ):
-            session_download_dir = browser_download_dir or default_selenium_download_dir(client.config)
-            session_profile_dir = browser_profile_dir or default_selenium_profile_dir(client.config)
-            browser_session = SSRNSeleniumSession(
-                download_dir=session_download_dir,
-                user_data_dir=session_profile_dir,
-                timeout_seconds=browser_timeout,
-                browser=browser,
-            )
-            browser_session.start()
-
-        for i, (doi, paper) in enumerate(entries):
+    for i, (doi, paper) in enumerate(entries):
             current_year_key = year_key(paper)
             current_volume_key = volume_key(paper)
 
@@ -1151,12 +1096,6 @@ def download_papers(
                 preferred_mirror=preferred_mirror,
                 official_only=official_only,
                 skip_existing_file=False,
-                browser_assist=browser_assist,
-                browser_download_dir=browser_download_dir,
-                browser_timeout=browser_timeout,
-                browser_session=browser_session,
-                browser=browser,
-                browser_profile_dir=browser_profile_dir,
             )
 
             # Record in database
@@ -1212,8 +1151,5 @@ def download_papers(
 
             if progress_callback:
                 progress_callback(i + 1, len(entries), doi, result.success, result.error_message)
-    finally:
-        if browser_session:
-            browser_session.close()
 
     return stats

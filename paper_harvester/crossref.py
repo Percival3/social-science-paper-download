@@ -228,6 +228,18 @@ def get_source_rule_for_doi(doi: Optional[str]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def get_source_rule_for_journal_id(journal_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Return the special-source metadata rule for a configured source journal ID."""
+    if not journal_id:
+        return None
+
+    normalized_journal_id = journal_id.strip().lower()
+    for rule in CROSSREF_SOURCE_RULES.values():
+        if rule.get("journal_id") == normalized_journal_id:
+            return rule
+    return None
+
+
 def build_crossref_query(
     issn: Optional[str] = None,
     from_year: Optional[int] = None,

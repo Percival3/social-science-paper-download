@@ -23,6 +23,7 @@ from .crossref import (
     discover_papers_for_journal,
     discover_papers_for_platform,
     get_source_rule_for_doi,
+    get_source_rule_for_journal_id,
 )
 from .official_sources.nber import get_paper_metadata_by_doi as get_nber_paper_metadata_by_doi
 from .scihub import SciHubClient, download_papers
@@ -136,6 +137,45 @@ def _hydrate_missing_download_metadata(db: Database, config: Config, dois: list[
             imported += 1
 
     return imported
+
+
+def _latest_download_is_success(db: Database, doi: str) -> bool:
+    """Return whether a DOI already has a current successful download record."""
+    latest = db.get_download_by_doi(doi)
+    return bool(
+        latest
+        and latest.status == 'success'
+        and (latest.sha256 or latest.file_path)
+    )
+
+
+def _apply_download_limit(
+    db: Database,
+    dois: list[str],
+    limit: Optional[int],
+    *,
+    force: bool,
+) -> tuple[list[str], int]:
+    """Apply --limit after excluding already-successful downloads unless forced."""
+    normalized_dois = [doi.strip().lower() for doi in dois if doi.strip()]
+    if not limit:
+        return normalized_dois, 0
+
+    if force:
+        return normalized_dois[:limit], 0
+
+    selected: list[str] = []
+    skipped_success = 0
+    for doi in normalized_dois:
+        if _latest_download_is_success(db, doi):
+            skipped_success += 1
+            continue
+
+        selected.append(doi)
+        if len(selected) >= limit:
+            break
+
+    return selected, skipped_success
 
 
 # =============================================================================
@@ -268,6 +308,12 @@ def discover(ctx, journal_id, platform, discover_all, from_year, until_year, dry
         # Single journal
         journal = db.get_journal(journal_id)
         if not journal:
+            source_rule = get_source_rule_for_journal_id(journal_id)
+            if source_rule:
+                _ensure_source_journal(db, source_rule)
+                journal = db.get_journal(journal_id)
+
+        if not journal:
             click.echo(f"Error: Journal not found: {journal_id}", err=True)
             sys.exit(1)
         
@@ -342,19 +388,15 @@ def discover(ctx, journal_id, platform, discover_all, from_year, until_year, dry
 @click.option('--file', 'doi_file', type=click.Path(exists=True), help='File with DOI list (one per line)')
 @click.option('--from-year', type=int, help='Start year (for journal/platform)')
 @click.option('--until-year', type=int, help='End year (for journal/platform)')
-@click.option('--limit', '-l', type=int, help='Limit number of downloads')
+@click.option(
+    '--limit',
+    '-l',
+    type=int,
+    help='Limit number of not-yet-successful downloads unless --force is set',
+)
 @click.option('--mirror', '-m', help='Use specific mirror URL')
 @click.option('--force', is_flag=True, help='Re-download existing files')
 @click.option('--official-only', is_flag=True, help='Use official source rules only; do not fall back to Sci-Hub')
-@click.option('--browser-assist', is_flag=True, help='Use Selenium as a batch SSRN PDF download assist before Sci-Hub fallback')
-@click.option('--browser', type=click.Choice(['edge', 'chrome', 'auto']), default='edge', show_default=True, help='Browser used by Selenium for SSRN browser assist')
-@click.option('--browser-profile-dir', type=click.Path(file_okay=False), help='Dedicated Selenium browser profile directory for SSRN browser assist')
-@click.option(
-    '--browser-download-dir',
-    type=click.Path(file_okay=False),
-    help='Directory where Selenium saves SSRN PDFs (defaults to DATA_DIR/tmp/ssrn_selenium_downloads)',
-)
-@click.option('--browser-timeout', type=int, default=180, show_default=True, help='Seconds to wait for Selenium-assisted SSRN PDF')
 @click.pass_context
 def download(
     ctx,
@@ -368,11 +410,6 @@ def download(
     mirror,
     force,
     official_only,
-    browser_assist,
-    browser,
-    browser_profile_dir,
-    browser_download_dir,
-    browser_timeout,
 ):
     """Download papers from Sci-Hub."""
     db, config = get_db_and_config(ctx)
@@ -397,7 +434,6 @@ def download(
             journal_id=journal_id,
             from_year=from_year,
             until_year=until_year,
-            limit=limit,
         )
         dois = [p.doi for p in papers]
         skip_year_after_failed_volume = True
@@ -414,20 +450,22 @@ def download(
         # Filter by platform
         platform_journals = {j.journal_id for j in db.list_journals(platform=platform)}
         dois = [p.doi for p in papers if p.journal_id in platform_journals]
-        
-        if limit:
-            dois = dois[:limit]
         skip_year_after_failed_volume = True
     
     else:
         click.echo("Error: Must specify --doi, --file, --journal-id, or --platform", err=True)
         sys.exit(1)
-    
+
+    dois, skipped_success_for_limit = _apply_download_limit(db, dois, limit, force=force)
+    if limit and skipped_success_for_limit:
+        click.echo(
+            f"Skipped {skipped_success_for_limit} already-successful DOI(s) while selecting --limit {limit}."
+        )
+
     if not dois:
         click.echo("No papers to download. Run 'discover' first or check filters.")
         return
 
-    dois = [doi.strip().lower() for doi in dois if doi.strip()]
     imported_metadata = _hydrate_missing_download_metadata(db, config, dois)
     if imported_metadata:
         click.echo(f"✓ Added metadata for {imported_metadata} direct DOI(s)")
@@ -451,11 +489,6 @@ def download(
             preferred_mirror=mirror,
             skip_year_after_failed_volume=skip_year_after_failed_volume,
             official_only=official_only,
-            browser_assist=browser_assist,
-            browser_download_dir=Path(browser_download_dir) if browser_download_dir else None,
-            browser_timeout=browser_timeout,
-            browser=browser,
-            browser_profile_dir=Path(browser_profile_dir) if browser_profile_dir else None,
             progress_callback=progress_callback,
         )
     

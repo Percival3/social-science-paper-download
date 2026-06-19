@@ -34,10 +34,10 @@
 - `degruyter_journals_2.xlsx` - De Gruyter（BE 系列等）
 - `informs_journals_6.xlsx` - INFORMS 管理科学期刊
 - `mit_press_journals_2.xlsx` - MIT Press
-- `other_journals_14.xlsx` - 其余「单刊」出版社及杂项（含原 now / CUNY 单刊）
+- `other_journals_15.xlsx` - 其余「单刊」出版社及杂项（含原 now / CUNY 单刊）
 - `oup_journals_23.xlsx` - Oxford University Press
-- `sage_journals_20.xlsx` - SAGE 出版
-- `sciencedirect_journals_45.xlsx` - Elsevier / ScienceDirect
+- `sage_journals_21.xlsx` - SAGE 出版
+- `sciencedirect_journals_46.xlsx` - Elsevier / ScienceDirect
 - `springer_journals_19.xlsx` - Springer Nature
 - `tandfonline_journals_15.xlsx` - Taylor & Francis
 - `uchicago_journals_9.xlsx` - University of Chicago Press
@@ -99,7 +99,6 @@ SCIHUB_RETRY=3                       # 单镜像失败后的重试次数
 SCIHUB_MIRROR_COOLDOWN=300           # 镜像失效后的冷却时间（秒）
 OFFICIAL_USER_AGENT=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36
 NBER_COOKIE=                         # 可选：NBER 浏览器会话 cookie
-SSRN_COOKIE=                         # 可选：SSRN 公开下载失败后的二次尝试 cookie
 
 # 系统配置
 DATA_DIR=data                        # 数据根目录
@@ -245,6 +244,7 @@ paper-harvester discover --journal-id journal_of_finance --from-year 2020 --unti
 paper-harvester download --journal-id journal_of_financial_economics --from-year 2020 --until-year 2024
 
 # 限制下载数量（测试用）
+# 非 --force 模式下，--limit 会排除已有 success 下载记录
 paper-harvester download --journal-id journal_of_financial_economics --from-year 2020 --until-year 2020 --limit 20
 
 # 按平台批量下载
@@ -271,7 +271,7 @@ paper-harvester download --journal-id ... --mirror https://sci-hub.se
 
 当前下载后端为 Sci-Hub 镜像解析与 PDF 直链下载；后续如果更换下载方式，建议保留 `download_papers` 的输入输出契约，即 DOI 列表、输出目录、成功/失败统计和 `downloads` 表记录。
 
-工作论文类来源会优先尝试官方 PDF。目前识别到的官方源包括 `NBER Working Paper` 和 `SSRN`。NBER DOI 形如 `10.3386/w15630`，下载时先尝试 `https://www.nber.org/papers/w15630.pdf`，成功记录 `mirror=nber-official`；SSRN DOI 形如 `10.2139/ssrn.2269040`，下载时先打开 SSRN abstract 页并解析 `Delivery.cfm` PDF 链接，成功记录 `mirror=ssrn-official`。官方源失败后，默认再回落到 Sci-Hub 镜像。
+工作论文类来源会优先尝试官方 PDF。目前识别到的官方源包括 `NBER Working Paper` 和 `SSRN`。NBER DOI 形如 `10.3386/w15630`，下载时先尝试 `https://www.nber.org/papers/w15630.pdf`，成功记录 `mirror=nber-official`；SSRN DOI 形如 `10.2139/ssrn.2269040`，下载时会把 abstract 页交给本仓库旁边的 `ssrn-pdf-downloader` 流程处理，成功记录 `mirror=ssrn-pdf-downloader`。官方源失败后，默认再回落到 Sci-Hub 镜像。
 
 如果需要批量稳定测试 NBER 官方源，可以使用 `--official-only` 禁止回落到 Sci-Hub：
 
@@ -282,19 +282,13 @@ paper-harvester download --journal-id ssrn --from-year 2013 --until-year 2013 --
 paper-harvester download --doi 10.2139/ssrn.2269040 --official-only --force
 ```
 
-官方源下载支持 `.env` 中的 `OFFICIAL_USER_AGENT`、`NBER_COOKIE` 和 `SSRN_COOKIE`。如果本机直接请求 NBER 返回 403，可先在浏览器或机构网络中打开 NBER，再把必要 cookie 填入 `NBER_COOKIE`。SSRN 会先尝试无需登录的公开 PDF；公开下载失败且配置了 `SSRN_COOKIE` 时，才会带 cookie 再试一次。仍失败时，如果没有使用 `--official-only`，会继续回落到 Sci-Hub；`--official-only` 模式下官方源失败会写入失败记录，不会混入 Sci-Hub 成功结果。
+官方源下载支持 `.env` 中的 `OFFICIAL_USER_AGENT` 和 `NBER_COOKIE`。如果本机直接请求 NBER 返回 403，可先在浏览器或机构网络中打开 NBER，再把必要 cookie 填入 `NBER_COOKIE`。SSRN 不再使用 cookie 或 Selenium 专用命令参数，而是直接调用 `ssrn-pdf-downloader/scripts/download_ssrn_pdf.py`，由该脚本打开真实浏览器、通过 SSRN/Cloudflare 页面、点击无需登录下载入口，并把通过 PDF 校验的文件移动到统一的 `DATA_DIR/fulltext/pdf/...` 路径。仍失败时，如果没有使用 `--official-only`，会继续回落到 Sci-Hub；`--official-only` 模式下官方源失败会写入失败记录，不会混入 Sci-Hub 成功结果。
 
-如果 SSRN 命令行访问被 Cloudflare 或浏览器验证拦住，可以使用 Selenium 浏览器辅助模式。启用 `--browser-assist` 时，SSRN 会打开一个可见的 Edge/Chrome Selenium 会话，自动访问 SSRN abstract 页、点击下载入口、捕获 `Delivery.cfm` PDF 链接或浏览器下载文件，并把通过 `%PDF` 校验的文件移动到统一的 `DATA_DIR/fulltext/pdf/...` 路径。若页面要求人工验证，就在打开的浏览器里完成验证；同一个 profile 会在后续批次复用。
-
-```powershell
-paper-harvester download --doi 10.2139/ssrn.2269040 --browser-assist --browser edge --official-only --force
-paper-harvester download --journal-id ssrn --from-year 2013 --until-year 2013 --browser-assist --browser edge --browser-timeout 300
-paper-harvester download --journal-id ssrn --from-year 2013 --until-year 2013 --browser-assist --browser-download-dir "data/tmp/ssrn_selenium_downloads"
-```
+默认会在项目根目录查找 `ssrn-pdf-downloader`。如果目录移动了，可设置环境变量 `SSRN_PDF_DOWNLOADER_DIR`；如果 `paper-harvester` 当前 Python 不是安装了 `nodriver` 的环境，可设置 `SSRN_PDF_DOWNLOADER_PYTHON` 指向对应 Python；下载超时可用 `SSRN_PDF_DOWNLOADER_TIMEOUT` 调整。
 
 当前 PDF 下载代码主要作为练习版后端：
 
-1. `SciHubClient.download()` 保持现有命令入口和普通 DOI 行为；普通 DOI 直接进入 Sci-Hub，特殊 DOI 先经 `official_sources` 分发。NBER 官方下载在 `paper_harvester/official_sources/nber.py`，SSRN 官方和 Selenium 辅助下载在 `paper_harvester/official_sources/ssrn.py`。
+1. `SciHubClient.download()` 保持现有命令入口和普通 DOI 行为；普通 DOI 直接进入 Sci-Hub，特殊 DOI 先经 `official_sources` 分发。NBER 官方下载在 `paper_harvester/official_sources/nber.py`，SSRN 官方下载在 `paper_harvester/official_sources/ssrn.py`，后者桥接到 `ssrn-pdf-downloader`。
 2. `SciHubClient._download_pdf()` 负责把 PDF 流式写入 `.part` 临时文件，校验大小和 `%PDF` 文件头后再保存为最终文件。
 3. `paper_harvester.paths.build_pdf_path()` 负责生成 `{期刊全名}/{年份}/{issue三位}/{CODE}_{主标题}.pdf` 保存路径，其中 `CODE` 为 `{期刊ID三位}{年份四位}{volume四位}{issue三位}`。
 4. `download_papers()` 负责批量调度、写入 `downloads` 表；同 DOI 已成功会跳过，不同 DOI 撞到同一基础文件名时会自动使用 `_02`、`_03` 等后缀保存；非论文主标题会直接跳过。
