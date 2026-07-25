@@ -400,7 +400,8 @@ class CrossrefClient:
         query: str = "",
         filters: Optional[Dict[str, str]] = None,
         rows: int = 100,
-        offset: int = 0,
+        offset: Optional[int] = 0,
+        cursor: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Search for works in Crossref.
@@ -409,6 +410,7 @@ class CrossrefClient:
             query: Search query string
             rows: Number of results per page
             offset: Result offset for pagination
+            cursor: Cursor token for deep pagination
             
         Returns:
             API response dict
@@ -418,11 +420,14 @@ class CrossrefClient:
         url = f"{CROSSREF_API_BASE}/works"
         params = {
             'rows': rows,
-            'offset': offset,
             'sort': 'published-print',
             'order': 'desc',
             'select': 'DOI,title,author,container-title,published-print,published-online,issued,volume,issue,page,abstract,type,ISSN',
         }
+        if cursor is not None:
+            params['cursor'] = cursor
+        elif offset is not None:
+            params['offset'] = offset
         if query:
             params['query.container-title'] = query
         if filters:
@@ -560,15 +565,17 @@ class CrossrefClient:
         Yields:
             Paper objects
         """
-        offset = 0
         rows = 100
+        cursor = "*"
+        page = 0
+        total_seen = 0
         total_yielded = 0
         
         while True:
             last_error: Optional[Exception] = None
             for attempt in range(3):
                 try:
-                    response = self.search_works(query, filters=filters, rows=rows, offset=offset)
+                    response = self.search_works(query, filters=filters, rows=rows, offset=None, cursor=cursor)
                     break
                 except Exception as e:
                     last_error = e
@@ -576,13 +583,16 @@ class CrossrefClient:
                         time.sleep(2 ** attempt)
             else:
                 raise RuntimeError(
-                    f"Crossref request failed at offset {offset}; discovery stopped before all pages were fetched"
+                    f"Crossref request failed at cursor page {page}; discovery stopped before all pages were fetched"
                 ) from last_error
 
-            items = response.get('message', {}).get('items', [])
+            message = response.get('message', {})
+            items = message.get('items', [])
             
             if not items:
                 break
+
+            total_seen += len(items)
             
             for item in items:
                 if not crossref_item_matches_journal(item, expected_journal_title):
@@ -595,12 +605,19 @@ class CrossrefClient:
                     
                     if max_results and total_yielded >= max_results:
                         return
-            
-            offset += rows
-            
-            # Check if we've reached the end
-            total_results = response.get('message', {}).get('total-results', 0)
-            if offset >= total_results:
+
+            if len(items) < rows:
+                break
+
+            next_cursor = message.get('next-cursor')
+            if not next_cursor:
+                break
+
+            cursor = next_cursor
+            page += 1
+
+            total_results = message.get('total-results', 0)
+            if total_results and total_seen >= total_results:
                 break
 
 

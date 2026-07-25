@@ -2,6 +2,7 @@
 Command-line interface for Paper Harvester.
 """
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -26,6 +27,7 @@ from .crossref import (
     get_source_rule_for_journal_id,
 )
 from .official_sources.nber import get_paper_metadata_by_doi as get_nber_paper_metadata_by_doi
+from .official_sources.ssrn import SSRNBrowserSessionDownloader
 from .scihub import SciHubClient, download_papers
 from .reports import (
     generate_report,
@@ -394,6 +396,8 @@ def discover(ctx, journal_id, platform, discover_all, from_year, until_year, dry
     type=int,
     help='Limit number of not-yet-successful downloads unless --force is set',
 )
+@click.option('--interval', type=float, help='Minutes to wait between limited download batches')
+@click.option('--max-batches', type=int, help='Maximum number of limited download batches to run')
 @click.option('--mirror', '-m', help='Use specific mirror URL')
 @click.option('--force', is_flag=True, help='Re-download existing files')
 @click.option('--official-only', is_flag=True, help='Use official source rules only; do not fall back to Sci-Hub')
@@ -407,6 +411,8 @@ def download(
     from_year,
     until_year,
     limit,
+    interval,
+    max_batches,
     mirror,
     force,
     official_only,
@@ -456,49 +462,119 @@ def download(
         click.echo("Error: Must specify --doi, --file, --journal-id, or --platform", err=True)
         sys.exit(1)
 
-    dois, skipped_success_for_limit = _apply_download_limit(db, dois, limit, force=force)
-    if limit and skipped_success_for_limit:
-        click.echo(
-            f"Skipped {skipped_success_for_limit} already-successful DOI(s) while selecting --limit {limit}."
-        )
+    batch_mode = interval is not None or max_batches is not None
+    if interval is not None and interval < 0:
+        click.echo("Error: --interval must be zero or greater", err=True)
+        sys.exit(1)
+    if max_batches is not None and max_batches < 1:
+        click.echo("Error: --max-batches must be at least 1", err=True)
+        sys.exit(1)
+    if batch_mode and (limit is None or limit < 1):
+        click.echo("Error: --interval/--max-batches require --limit greater than zero", err=True)
+        sys.exit(1)
+    if batch_mode and force:
+        click.echo("Error: --interval/--max-batches cannot be used with --force", err=True)
+        sys.exit(1)
 
-    if not dois:
-        click.echo("No papers to download. Run 'discover' first or check filters.")
-        return
+    candidate_dois = dois
 
-    imported_metadata = _hydrate_missing_download_metadata(db, config, dois)
-    if imported_metadata:
-        click.echo(f"✓ Added metadata for {imported_metadata} direct DOI(s)")
-    
-    click.echo(f"Preparing to download {len(dois)} paper(s)...")
-    
     # Initialize client
     client = SciHubClient(config, db)
-    
-    # Download with progress bar
-    with tqdm(total=len(dois), desc="Downloading") as pbar:
-        def progress_callback(current, total, doi, success, message=None):
-            status = "✓" if success else "✗"
-            msg = f" {message}" if message else ""
-            pbar.set_description(f"{status} {doi[:40]}...{msg}")
-            pbar.update(1)
-        
-        stats = download_papers(
-            db, client, dois, config.pdf_dir,
-            force=force,
-            preferred_mirror=mirror,
-            skip_year_after_failed_volume=skip_year_after_failed_volume,
-            official_only=official_only,
-            progress_callback=progress_callback,
-        )
-    
-    click.echo(f"\n✓ Success: {stats['success']}")
-    click.echo(f"✓ Skipped: {stats['skipped']}")
-    if stats.get('skipped_unavailable_year'):
-        click.echo(f"✓ Skipped by unavailable-year rule: {stats['skipped_unavailable_year']}")
-    if stats.get('years_skipped_after_failed_volume'):
-        click.echo(f"✓ Years skipped after failed volume: {stats['years_skipped_after_failed_volume']}")
-    click.echo(f"✗ Failed: {stats['failed']}")
+
+    def print_download_stats(stats: dict) -> None:
+        click.echo(f"\n✓ Success: {stats['success']}")
+        click.echo(f"✓ Skipped: {stats['skipped']}")
+        if stats.get('skipped_unavailable_year'):
+            click.echo(f"✓ Skipped by unavailable-year rule: {stats['skipped_unavailable_year']}")
+        if stats.get('years_skipped_after_failed_volume'):
+            click.echo(f"✓ Years skipped after failed volume: {stats['years_skipped_after_failed_volume']}")
+        click.echo(f"✗ Failed: {stats['failed']}")
+
+    total_stats = {
+        'success': 0,
+        'skipped': 0,
+        'failed': 0,
+        'skipped_unavailable_year': 0,
+        'years_skipped_after_failed_volume': 0,
+    }
+    batches_run = 0
+    interval_minutes = interval or 0
+    ssrn_downloader = SSRNBrowserSessionDownloader(config, db)
+
+    try:
+        while True:
+            if max_batches is not None and batches_run >= max_batches:
+                break
+
+            batch_dois, skipped_success_for_limit = _apply_download_limit(db, candidate_dois, limit, force=force)
+            if limit and skipped_success_for_limit:
+                click.echo(
+                    f"Skipped {skipped_success_for_limit} already-successful DOI(s) while selecting --limit {limit}."
+                )
+
+            if not batch_dois:
+                if batches_run:
+                    click.echo("No more papers to download.")
+                else:
+                    click.echo("No papers to download. Run 'discover' first or check filters.")
+                break
+
+            batches_run += 1
+            if batch_mode:
+                click.echo(f"\nBatch {batches_run}: selected {len(batch_dois)} paper(s)")
+
+            imported_metadata = _hydrate_missing_download_metadata(db, config, batch_dois)
+            if imported_metadata:
+                click.echo(f"✓ Added metadata for {imported_metadata} direct DOI(s)")
+
+            click.echo(f"Preparing to download {len(batch_dois)} paper(s)...")
+
+            # Download with progress bar
+            with tqdm(total=len(batch_dois), desc="Downloading") as pbar:
+                def progress_callback(current, total, doi, success, message=None):
+                    status = "✓" if success else "✗"
+                    msg = f" {message}" if message else ""
+                    pbar.set_description(f"{status} {doi[:40]}...{msg}")
+                    pbar.update(1)
+
+                stats = download_papers(
+                    db, client, batch_dois, config.pdf_dir,
+                    force=force,
+                    preferred_mirror=mirror,
+                    skip_year_after_failed_volume=skip_year_after_failed_volume,
+                    official_only=official_only,
+                    ssrn_downloader=ssrn_downloader,
+                    progress_callback=progress_callback,
+                )
+
+            print_download_stats(stats)
+            for key in total_stats:
+                total_stats[key] += stats.get(key, 0)
+
+            if not batch_mode:
+                break
+
+            progress_count = (
+                stats.get('success', 0)
+                + stats.get('skipped', 0)
+                + stats.get('skipped_unavailable_year', 0)
+            )
+            if progress_count == 0:
+                click.echo("Stopping batch mode because this batch made no successful or skipped progress.")
+                break
+
+            if max_batches is not None and batches_run >= max_batches:
+                break
+
+            if interval_minutes > 0:
+                click.echo(f"Waiting {interval_minutes:g} minute(s) before next batch...")
+                time.sleep(interval_minutes * 60)
+    finally:
+        ssrn_downloader.close()
+
+    if batch_mode and batches_run > 1:
+        click.echo(f"\nBatch summary ({batches_run} batches):")
+        print_download_stats(total_stats)
 
 
 # =============================================================================

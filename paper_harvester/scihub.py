@@ -19,6 +19,10 @@ from .database import Database, Mirror, Download, Paper
 from .download_result import DownloadResult
 from .official_sources import official_source_for_doi as _official_source_for_doi
 from .official_sources import try_official_source
+from .official_sources.ssrn import (
+    SSRNBrowserSessionDownloader,
+    SSRN_NO_DOWNLOAD_LINK_ERROR,
+)
 from .pdf_utils import calculate_sha256, inspect_local_pdf
 from .paths import (
     build_pdf_path,
@@ -706,6 +710,7 @@ class SciHubClient:
         preferred_mirror: Optional[str] = None,
         official_only: bool = False,
         skip_existing_file: bool = True,
+        ssrn_downloader: Optional[SSRNBrowserSessionDownloader] = None,
     ) -> SciHubResult:
         """
         Download a paper from Sci-Hub.
@@ -720,6 +725,8 @@ class SciHubClient:
             skip_existing_file: If True, trust any valid existing output_path
                 as already downloaded. Normal batch downloads pass False and
                 only skip after a DOI-specific database match.
+            ssrn_downloader: Optional shared browser-session downloader for
+                SSRN DOI batches.
         Returns:
             SciHubResult object
         """
@@ -743,11 +750,26 @@ class SciHubClient:
                 message=f"Existing local PDF is invalid; redownloading: {error}",
             )
 
-        official_result = self._download_official_pdf(
-            doi,
-            output_path,
+        official_source = official_pdf_source_for_doi(doi)
+        using_ssrn_session = (
+            ssrn_downloader
+            and official_source
+            and official_source.get("source") == "ssrn-official"
         )
+        if using_ssrn_session:
+            official_result = ssrn_downloader.download(doi, output_path)
+        else:
+            official_result = self._download_official_pdf(
+                doi,
+                output_path,
+            )
         if official_result and official_result.success:
+            return official_result
+        if (
+            official_result
+            and using_ssrn_session
+            and (official_result.error_message or "").startswith(SSRN_NO_DOWNLOAD_LINK_ERROR)
+        ):
             return official_result
         if official_result and official_only:
             return official_result
@@ -939,6 +961,7 @@ def download_papers(
     preferred_mirror: Optional[str] = None,
     skip_year_after_failed_volume: bool = False,
     official_only: bool = False,
+    ssrn_downloader: Optional[SSRNBrowserSessionDownloader] = None,
     progress_callback=None,
 ) -> Dict[str, Any]:
     """
@@ -955,6 +978,8 @@ def download_papers(
             journal-year once one full volume in that year has no successful
             downloads.
         official_only: If True, do not fall back to Sci-Hub.
+        ssrn_downloader: Optional shared browser-session downloader for SSRN
+            DOI batches.
         progress_callback: Optional callback function(current, total, doi, success)
         
     Returns:
@@ -1096,6 +1121,7 @@ def download_papers(
                 preferred_mirror=preferred_mirror,
                 official_only=official_only,
                 skip_existing_file=False,
+                ssrn_downloader=ssrn_downloader,
             )
 
             # Record in database

@@ -13,9 +13,11 @@
 ## 数据来源
 
 ### DOI发现
+
 - **Crossref API**：通过ISSN + 年份范围查询期刊论文DOI和元数据
 
 ### 全文下载
+
 - **Sci-Hub Mirrors**：批量下载PDF全文
 
 ## 输入文件
@@ -247,6 +249,10 @@ paper-harvester download --journal-id journal_of_financial_economics --from-year
 # 非 --force 模式下，--limit 会排除已有 success 下载记录
 paper-harvester download --journal-id journal_of_financial_economics --from-year 2020 --until-year 2020 --limit 20
 
+# SSRN 自动分批下载：每批 20 篇，批次之间等待 5 分钟，最多运行 5 批
+# SSRN DOI 默认会先走 ssrn-pdf-downloader；只有想禁止 Sci-Hub 回落时才加 --official-only
+paper-harvester download --journal-id ssrn --from-year 2020 --until-year 2020 --limit 20 --interval 5 --max-batches 5
+
 # 按平台批量下载
 paper-harvester download --platform elsevier --from-year 2020 --until-year 2024
 
@@ -264,16 +270,25 @@ paper-harvester download --journal-id ... --mirror https://sci-hub.se
 ```
 
 下载特性：
+
 - 自动断点续传：跳过已存在且哈希校验通过的PDF
 - 多镜像自动切换：当前镜像失败时自动尝试列表中的下一个
 - 智能限速：可配置的请求频率限制
 - 完整性校验：SHA256哈希验证
+- 自动分批：`--interval` 和 `--max-batches` 可配合 `--limit` 使用；每批结束后重新筛选未成功 DOI，再等待指定分钟数进入下一批
 
 当前下载后端为 Sci-Hub 镜像解析与 PDF 直链下载；后续如果更换下载方式，建议保留 `download_papers` 的输入输出契约，即 DOI 列表、输出目录、成功/失败统计和 `downloads` 表记录。
 
-工作论文类来源会优先尝试官方 PDF。目前识别到的官方源包括 `NBER Working Paper` 和 `SSRN`。NBER DOI 形如 `10.3386/w15630`，下载时先尝试 `https://www.nber.org/papers/w15630.pdf`，成功记录 `mirror=nber-official`；SSRN DOI 形如 `10.2139/ssrn.2269040`，下载时会把 abstract 页交给本仓库旁边的 `ssrn-pdf-downloader` 流程处理，成功记录 `mirror=ssrn-pdf-downloader`。官方源失败后，默认再回落到 Sci-Hub 镜像。
+批次模式说明：
 
-如果需要批量稳定测试 NBER 官方源，可以使用 `--official-only` 禁止回落到 Sci-Hub：
+- `--interval` 的单位是分钟，例如 `--interval 5` 表示两批之间等待 5 分钟。
+- `--max-batches` 限制本次命令最多运行多少批；不设置时会持续运行，直到没有待下载论文或某一批没有成功/跳过进展。
+- 批次模式必须配合 `--limit` 使用，且不能和 `--force` 同用，避免反复重下同一批 DOI。
+- 对 SSRN 等官方源，建议先用较小批次试跑，例如 `--limit 20 --interval 5 --max-batches 5`。同一次 `download` 命令会复用一个 SSRN 浏览器会话，适合手动通过一次 Cloudflare 验证后继续批量下载。
+
+工作论文类来源会优先尝试官方 PDF。目前识别到的官方源包括 `NBER Working Paper` 和 `SSRN`。NBER DOI 形如 `10.3386/w15630`，下载时先尝试 `https://www.nber.org/papers/w15630.pdf`，成功记录 `mirror=nber-official`；SSRN DOI 形如 `10.2139/ssrn.2269040`，下载时会把 abstract 页交给本仓库旁边的 `ssrn-pdf-downloader` 流程处理，成功记录 `mirror=ssrn-pdf-downloader`。不加 `--official-only` 时，SSRN 也会先走 `ssrn-pdf-downloader`；`--official-only` 只是用于禁止官方源失败后回落到 Sci-Hub。
+
+如果需要批量稳定测试官方源，或希望 SSRN 下载失败时直接记录失败而不是回落到 Sci-Hub，可以使用 `--official-only`：
 
 ```powershell
 paper-harvester download --journal-id nber_working_paper --from-year 2010 --until-year 2010 --official-only
@@ -282,13 +297,13 @@ paper-harvester download --journal-id ssrn --from-year 2013 --until-year 2013 --
 paper-harvester download --doi 10.2139/ssrn.2269040 --official-only --force
 ```
 
-官方源下载支持 `.env` 中的 `OFFICIAL_USER_AGENT` 和 `NBER_COOKIE`。如果本机直接请求 NBER 返回 403，可先在浏览器或机构网络中打开 NBER，再把必要 cookie 填入 `NBER_COOKIE`。SSRN 不再使用 cookie 或 Selenium 专用命令参数，而是直接调用 `ssrn-pdf-downloader/scripts/download_ssrn_pdf.py`，由该脚本打开真实浏览器、通过 SSRN/Cloudflare 页面、点击无需登录下载入口，并把通过 PDF 校验的文件移动到统一的 `DATA_DIR/fulltext/pdf/...` 路径。仍失败时，如果没有使用 `--official-only`，会继续回落到 Sci-Hub；`--official-only` 模式下官方源失败会写入失败记录，不会混入 Sci-Hub 成功结果。
+官方源下载支持 `.env` 中的 `OFFICIAL_USER_AGENT` 和 `NBER_COOKIE`。如果本机直接请求 NBER 返回 403，可先在浏览器或机构网络中打开 NBER，再把必要 cookie 填入 `NBER_COOKIE`。SSRN 不再使用 cookie 或 Selenium 专用命令参数，而是在 Paper Harvester 进程内复用 `ssrn-pdf-downloader` 的 nodriver 浏览器流程；同一次 `paper-harvester download` 命令中的 SSRN DOI 会共用一个真实浏览器会话，通过 SSRN/Cloudflare 页面、点击无需登录下载入口，并把通过 PDF 校验的文件移动到统一的 `DATA_DIR/fulltext/pdf/...` 路径。SSRN 页面如果短时间内没有出现下载按钮，会直接记录为 failed 并进入下一篇；这个等待时间默认 8 秒，可用 `SSRN_DELIVERY_LINK_TIMEOUT` 调整。其他官方源失败时，如果没有使用 `--official-only`，会继续回落到 Sci-Hub；`--official-only` 模式下官方源失败会写入失败记录，不会混入 Sci-Hub 成功结果。
 
-默认会在项目根目录查找 `ssrn-pdf-downloader`。如果目录移动了，可设置环境变量 `SSRN_PDF_DOWNLOADER_DIR`；如果 `paper-harvester` 当前 Python 不是安装了 `nodriver` 的环境，可设置 `SSRN_PDF_DOWNLOADER_PYTHON` 指向对应 Python；下载超时可用 `SSRN_PDF_DOWNLOADER_TIMEOUT` 调整。
+默认会在项目根目录查找 `ssrn-pdf-downloader`。如果目录移动了，可设置环境变量 `SSRN_PDF_DOWNLOADER_DIR`；`paper-harvester` 当前 Python 环境需要安装 `nodriver`；下载超时可用 `SSRN_PDF_DOWNLOADER_TIMEOUT` 调整。
 
 当前 PDF 下载代码主要作为练习版后端：
 
-1. `SciHubClient.download()` 保持现有命令入口和普通 DOI 行为；普通 DOI 直接进入 Sci-Hub，特殊 DOI 先经 `official_sources` 分发。NBER 官方下载在 `paper_harvester/official_sources/nber.py`，SSRN 官方下载在 `paper_harvester/official_sources/ssrn.py`，后者桥接到 `ssrn-pdf-downloader`。
+1. `SciHubClient.download()` 保持现有命令入口和普通 DOI 行为；普通 DOI 直接进入 Sci-Hub，特殊 DOI 先经 `official_sources` 分发。NBER 官方下载在 `paper_harvester/official_sources/nber.py`，SSRN 官方下载在 `paper_harvester/official_sources/ssrn.py`，后者在批量下载时复用一个 nodriver 浏览器会话。
 2. `SciHubClient._download_pdf()` 负责把 PDF 流式写入 `.part` 临时文件，校验大小和 `%PDF` 文件头后再保存为最终文件。
 3. `paper_harvester.paths.build_pdf_path()` 负责生成 `{期刊全名}/{年份}/{issue三位}/{CODE}_{主标题}.pdf` 保存路径，其中 `CODE` 为 `{期刊ID三位}{年份四位}{volume四位}{issue三位}`。
 4. `download_papers()` 负责批量调度、写入 `downloads` 表；同 DOI 已成功会跳过，不同 DOI 撞到同一基础文件名时会自动使用 `_02`、`_03` 等后缀保存；非论文主标题会直接跳过。
@@ -363,6 +378,7 @@ paper-harvester report --status failed --output data/manifests/failed_downloads.
 ```
 
 报告内容：
+
 - 总DOI数、成功下载数、失败数、待处理数
 - Markdown 报告支持按平台、年份、期刊分组统计
 - CSV 报告输出 DOI、题名、期刊、年份、状态、镜像、文件路径、SHA256 和错误信息
@@ -415,83 +431,88 @@ paper-harvester extract-text --force
 
 ### `journals`
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| journal_id | TEXT PK | 内部ID（小写期刊名，空格改下划线） |
-| source_id | INTEGER | 合并期刊表中的编号，用于 PDF 文件名前三位 |
-| title | TEXT | 期刊完整名称 |
-| platform | TEXT | 平台（elsevier/wiley/springer等） |
-| publisher | TEXT | 出版商 |
-| issn | TEXT | ISSN |
-| eissn | TEXT | eISSN |
-| discipline | TEXT | 学科分类 |
-| source_file | TEXT | 来源Excel文件名 |
+
+| 字段        | 类型    | 说明                                      |
+| ------------- | --------- | ------------------------------------------- |
+| journal_id  | TEXT PK | 内部ID（小写期刊名，空格改下划线）        |
+| source_id   | INTEGER | 合并期刊表中的编号，用于 PDF 文件名前三位 |
+| title       | TEXT    | 期刊完整名称                              |
+| platform    | TEXT    | 平台（elsevier/wiley/springer等）         |
+| publisher   | TEXT    | 出版商                                    |
+| issn        | TEXT    | ISSN                                      |
+| eissn       | TEXT    | eISSN                                     |
+| discipline  | TEXT    | 学科分类                                  |
+| source_file | TEXT    | 来源Excel文件名                           |
 
 ### `papers`
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| doi | TEXT PK | DOI |
-| title | TEXT | 论文标题 |
-| journal_id | TEXT FK | 期刊ID |
-| published_year | INTEGER | 发表年份 |
-| published_date | TEXT | 完整日期（ISO格式） |
-| authors | TEXT | 作者JSON数组 |
-| volume | TEXT | 卷号 |
-| issue | TEXT | 期号 |
-| pages | TEXT | 页码 |
-| abstract | TEXT | 摘要 |
-| keywords | TEXT | 关键词（JSON数组） |
-| crossref_raw | TEXT | 原始Crossref响应JSON |
-| created_at | TIMESTAMP | 记录创建时间 |
+
+| 字段           | 类型      | 说明                 |
+| ---------------- | ----------- | ---------------------- |
+| doi            | TEXT PK   | DOI                  |
+| title          | TEXT      | 论文标题             |
+| journal_id     | TEXT FK   | 期刊ID               |
+| published_year | INTEGER   | 发表年份             |
+| published_date | TEXT      | 完整日期（ISO格式）  |
+| authors        | TEXT      | 作者JSON数组         |
+| volume         | TEXT      | 卷号                 |
+| issue          | TEXT      | 期号                 |
+| pages          | TEXT      | 页码                 |
+| abstract       | TEXT      | 摘要                 |
+| keywords       | TEXT      | 关键词（JSON数组）   |
+| crossref_raw   | TEXT      | 原始Crossref响应JSON |
+| created_at     | TIMESTAMP | 记录创建时间         |
 
 ### `downloads`
 
 `downloads` 作为 DOI 的当前下载状态表使用；下载过程和跳过原因的历史细节写入 `logs`，同一 DOI 后续写入会更新当前状态。
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| download_id | INTEGER PK | 下载ID |
-| doi | TEXT FK | DOI |
-| file_path | TEXT | 当前 PDF 文件路径；success 记录可为相对 DATA_DIR 路径或外部归档路径 |
-| file_size | INTEGER | 文件大小（字节） |
-| sha256 | TEXT | 文件SHA256哈希 |
-| mirror | TEXT | 使用的Sci-Hub镜像 |
-| scihub_url | TEXT | 请求的Sci-Hub页面URL |
-| pdf_url | TEXT | 实际PDF下载URL |
-| status | TEXT | 当前状态：success/failed/skipped/pending |
-| http_status | INTEGER | HTTP状态码 |
-| error_message | TEXT | 错误信息（如失败） |
-| attempts | INTEGER | 尝试次数 |
-| started_at | TIMESTAMP | 开始下载时间 |
-| completed_at | TIMESTAMP | 完成时间 |
-| response_time_ms | INTEGER | 响应时间（毫秒） |
+
+| 字段             | 类型       | 说明                                                                |
+| ------------------ | ------------ | --------------------------------------------------------------------- |
+| download_id      | INTEGER PK | 下载ID                                                              |
+| doi              | TEXT FK    | DOI                                                                 |
+| file_path        | TEXT       | 当前 PDF 文件路径；success 记录可为相对 DATA_DIR 路径或外部归档路径 |
+| file_size        | INTEGER    | 文件大小（字节）                                                    |
+| sha256           | TEXT       | 文件SHA256哈希                                                      |
+| mirror           | TEXT       | 使用的Sci-Hub镜像                                                   |
+| scihub_url       | TEXT       | 请求的Sci-Hub页面URL                                                |
+| pdf_url          | TEXT       | 实际PDF下载URL                                                      |
+| status           | TEXT       | 当前状态：success/failed/skipped/pending                            |
+| http_status      | INTEGER    | HTTP状态码                                                          |
+| error_message    | TEXT       | 错误信息（如失败）                                                  |
+| attempts         | INTEGER    | 尝试次数                                                            |
+| started_at       | TIMESTAMP  | 开始下载时间                                                        |
+| completed_at     | TIMESTAMP  | 完成时间                                                            |
+| response_time_ms | INTEGER    | 响应时间（毫秒）                                                    |
 
 ### `mirrors`
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| mirror_url | TEXT PK | 镜像URL |
-| status | TEXT | 状态：active/inactive/cooldown |
-| last_checked | TIMESTAMP | 最后检测时间 |
-| response_time_ms | INTEGER | 上次响应时间 |
-| fail_count | INTEGER | 连续失败次数 |
-| success_count | INTEGER | 成功次数 |
-| cooldown_until | TIMESTAMP | 冷却到期时间 |
+
+| 字段             | 类型      | 说明                           |
+| ------------------ | ----------- | -------------------------------- |
+| mirror_url       | TEXT PK   | 镜像URL                        |
+| status           | TEXT      | 状态：active/inactive/cooldown |
+| last_checked     | TIMESTAMP | 最后检测时间                   |
+| response_time_ms | INTEGER   | 上次响应时间                   |
+| fail_count       | INTEGER   | 连续失败次数                   |
+| success_count    | INTEGER   | 成功次数                       |
+| cooldown_until   | TIMESTAMP | 冷却到期时间                   |
 
 ### `logs`
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| log_id | INTEGER PK | 日志ID |
-| timestamp | TIMESTAMP | 时间戳 |
-| doi | TEXT | DOI（如适用） |
-| mirror | TEXT | 镜像（如适用） |
-| action | TEXT | 动作：discover/download/check/etc |
-| status | TEXT | 状态：success/fail/retry |
-| message | TEXT | 详细信息 |
-| http_status | INTEGER | HTTP状态码（如适用） |
-| response_time_ms | INTEGER | 响应时间 |
+
+| 字段             | 类型       | 说明                              |
+| ------------------ | ------------ | ----------------------------------- |
+| log_id           | INTEGER PK | 日志ID                            |
+| timestamp        | TIMESTAMP  | 时间戳                            |
+| doi              | TEXT       | DOI（如适用）                     |
+| mirror           | TEXT       | 镜像（如适用）                    |
+| action           | TEXT       | 动作：discover/download/check/etc |
+| status           | TEXT       | 状态：success/fail/retry          |
+| message          | TEXT       | 详细信息                          |
+| http_status      | INTEGER    | HTTP状态码（如适用）              |
+| response_time_ms | INTEGER    | 响应时间                          |
 
 ## Sci-Hub 下载流程
 
@@ -529,17 +550,18 @@ paper-harvester extract-text --force
 
 ### 错误处理
 
-| 错误类型 | 检测方式 | 处理策略 |
-|----------|----------|----------|
-| 连接超时 | requests.Timeout | 指数退避重试，切换镜像 |
-| 5xx服务器错误 | status_code >= 500 | 指数退避重试，切换镜像 |
-| 404 Not Found | status_code == 404 | 标记为 `failed_final`（Sci-Hub无此论文） |
-| 403 Forbidden | status_code == 403 | 标记镜像冷却，切换镜像 |
-| 429 Too Many Requests | status_code == 429 | 增加限速延迟，切换镜像 |
-| PDF解析失败 | iframe/embed未找到 | 切换镜像重试 |
-| 空PDF文件 | file_size < 1KB | 删除文件，切换镜像重试 |
-| 不完整下载 | 连接中断 | 删除临时文件，重试 |
-| 哈希冲突 | SHA256已存在 | 保留已有文件，记录重复 |
+
+| 错误类型              | 检测方式           | 处理策略                                |
+| ----------------------- | -------------------- | ----------------------------------------- |
+| 连接超时              | requests.Timeout   | 指数退避重试，切换镜像                  |
+| 5xx服务器错误         | status_code >= 500 | 指数退避重试，切换镜像                  |
+| 404 Not Found         | status_code == 404 | 标记为`failed_final`（Sci-Hub无此论文） |
+| 403 Forbidden         | status_code == 403 | 标记镜像冷却，切换镜像                  |
+| 429 Too Many Requests | status_code == 429 | 增加限速延迟，切换镜像                  |
+| PDF解析失败           | iframe/embed未找到 | 切换镜像重试                            |
+| 空PDF文件             | file_size < 1KB    | 删除文件，切换镜像重试                  |
+| 不完整下载            | 连接中断           | 删除临时文件，重试                      |
+| 哈希冲突              | SHA256已存在       | 保留已有文件，记录重复                  |
 
 ## 论文状态流转
 
@@ -581,42 +603,48 @@ paper-harvester extract-text --force
 ## 当前实现状态
 
 ### Phase 1: 基础架构
-- [x] 项目结构搭建（目录创建）
-- [x] 配置读取（.env + 命令行参数）
-- [x] SQLite数据库初始化
-- [x] 日志系统
+
+- [X]  项目结构搭建（目录创建）
+- [X]  配置读取（.env + 命令行参数）
+- [X]  SQLite数据库初始化
+- [X]  日志系统
 
 ### Phase 2: 期刊导入
-- [x] Excel读取（多列名容错）
-- [x] `journals`表写入
-- [x] CLI命令：`journals import`, `journals list`
+
+- [X]  Excel读取（多列名容错）
+- [X]  `journals`表写入
+- [X]  CLI命令：`journals import`, `journals list`
 
 ### Phase 3: DOI发现
-- [x] Crossref API封装
-- [x] 按ISSN+年份查询DOI
-- [x] 元数据解析与`papers`表写入
-- [x] CLI命令：`discover`
+
+- [X]  Crossref API封装
+- [X]  按ISSN+年份查询DOI
+- [X]  元数据解析与`papers`表写入
+- [X]  CLI命令：`discover`
 
 ### Phase 4: Sci-Hub下载核心
-- [x] 镜像可用性检测
-- [x] PDF直链解析（iframe/embed模式）
-- [x] 流式下载 + 临时文件保存
-- [x] 哈希校验
-- [x] 镜像自动切换逻辑
+
+- [X]  镜像可用性检测
+- [X]  PDF直链解析（iframe/embed模式）
+- [X]  流式下载 + 临时文件保存
+- [X]  哈希校验
+- [X]  镜像自动切换逻辑
 
 ### Phase 5: CLI完善
-- [x] `download`命令（支持所有参数）
-- [x] `status`、`queue`、`show`命令
-- [x] `check-mirrors`命令
-- [x] `report`命令
+
+- [X]  `download`命令（支持所有参数）
+- [X]  `status`、`queue`、`show`命令
+- [X]  `check-mirrors`命令
+- [X]  `report`命令
 
 ### Phase 6: 维护功能
-- [x] `cleanup`命令（清理损坏文件）
-- [x] `verify`命令（哈希验证）
-- [x] `retry-failed`命令
-- [x] `extract-text`命令
-- [x] `import-files`命令
-- [x] `migrate-paths`命令（修复历史路径碰撞）
+
+- [X]  `cleanup`命令（清理损坏文件）
+- [X]  `verify`命令（哈希验证）
+- [X]  `retry-failed`命令
+- [X]  `extract-text`命令
+- [X]  `import-files`命令
+- [X]  `migrate-paths`命令（修复历史路径碰撞）
 
 ## 使用示例
 
@@ -637,6 +665,9 @@ paper-harvester status --journal-id journal_of_finance
 
 # 4. 下载前20篇测试
 paper-harvester download --journal-id journal_of_finance --from-year 2020 --until-year 2020 --limit 20
+
+# 对 SSRN 等官方源，可使用自动分批降低无人值守风险
+paper-harvester download --journal-id ssrn --from-year 2020 --until-year 2020 --limit 20 --interval 5 --max-batches 5
 
 # 5. 查看下载状态
 paper-harvester status
@@ -659,7 +690,7 @@ paper-harvester export-map --output data/manifests/doi_map.json
 1. **网络环境**：Sci-Hub在某些地区可能无法直接访问，需配置代理
 2. **镜像变动**：Sci-Hub镜像域名经常变化，需定期更新配置
 3. **限速重要**：请合理设置 `REQUESTS_PER_MINUTE`，避免触发风控
-4. **断点续传**：大规模下载建议使用 `--limit` 分批进行，便于中断和恢复
+4. **断点续传**：大规模下载建议使用 `--limit` 分批进行，或配合 `--interval`、`--max-batches` 自动分批，便于中断和恢复
 5. **存储空间**：经济学顶刊PDF平均2-5MB，1000篇约需2-5GB空间
 
 ## 参考项目

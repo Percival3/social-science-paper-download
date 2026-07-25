@@ -7,6 +7,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import asyncio
+import contextlib
+import importlib
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -17,6 +20,7 @@ from ..pdf_utils import inspect_local_pdf
 
 
 SSRN_PAPER_DOI = re.compile(r"^10\.2139/ssrn\.(\d+)$", re.IGNORECASE)
+SSRN_NO_DOWNLOAD_LINK_ERROR = "No SSRN download button found"
 
 
 def source_for_doi(doi: str) -> Optional[Dict[str, str]]:
@@ -56,6 +60,14 @@ def _downloader_timeout() -> int:
         return max(int(raw), 1)
     except ValueError:
         return 300
+
+
+def _delivery_link_timeout() -> int:
+    raw = os.getenv("SSRN_DELIVERY_LINK_TIMEOUT", "8")
+    try:
+        return max(int(raw), 1)
+    except ValueError:
+        return 8
 
 
 def _parse_downloader_json(stdout: str) -> Optional[dict]:
@@ -251,3 +263,198 @@ class SSRNOfficialDownloader:
             error_message=error,
             response_time_ms=response_time_ms,
         )
+
+
+class SSRNBrowserSessionDownloader(SSRNOfficialDownloader):
+    """Download multiple SSRN papers with one reusable nodriver browser session."""
+
+    def __init__(self, config: Config, db: Database):
+        super().__init__(config, db)
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._browser = None
+        self._page = None
+        self._download_dir: Optional[Path] = None
+        self._uc = None
+        self._helpers = None
+
+    def __enter__(self) -> "SSRNBrowserSessionDownloader":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the browser session and remove temporary downloads."""
+        if self._loop and not self._loop.is_closed():
+            if self._browser or self._page:
+                with contextlib.suppress(Exception):
+                    self._run(self._close_browser())
+            self._cancel_pending_tasks()
+
+        if self._download_dir:
+            shutil.rmtree(self._download_dir, ignore_errors=True)
+
+        if self._loop and not self._loop.is_closed():
+            try:
+                self._loop.close()
+            except Exception:
+                pass
+
+        self._loop = None
+        self._browser = None
+        self._page = None
+        self._download_dir = None
+
+    def download(self, doi: str, output_path: Path) -> Optional[DownloadResult]:
+        """Download a supported SSRN DOI using the shared browser session."""
+        source = source_for_doi(doi)
+        if not source:
+            return None
+
+        start_time = time.time()
+        try:
+            self._ensure_started()
+            downloaded_path = self._run(self._download_to_session_dir(source))
+        except Exception as e:
+            return self._failure(
+                doi=doi,
+                source=source,
+                start_time=start_time,
+                error=str(e),
+            )
+
+        if not downloaded_path.exists():
+            return self._failure(
+                doi=doi,
+                source=source,
+                start_time=start_time,
+                error=f"SSRN browser session reported a missing PDF: {downloaded_path}",
+            )
+
+        return self._import_pdf(
+            doi=doi,
+            source=source,
+            downloaded_path=downloaded_path,
+            output_path=output_path,
+            start_time=start_time,
+        )
+
+    def _run(self, coro):
+        if self._loop is None or self._loop.is_closed():
+            self._loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._loop)
+        return self._loop.run_until_complete(coro)
+
+    def _cancel_pending_tasks(self) -> None:
+        if self._loop is None or self._loop.is_closed():
+            return
+
+        pending = [task for task in asyncio.all_tasks(self._loop) if not task.done()]
+        if pending:
+            for task in pending:
+                task.cancel()
+            self._loop.run_until_complete(
+                asyncio.gather(*pending, return_exceptions=True)
+            )
+
+        with contextlib.suppress(Exception):
+            self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+
+    def _ensure_started(self) -> None:
+        if self._browser and self._page and self._download_dir:
+            return
+
+        self._load_browser_dependencies()
+        run_parent = default_downloader_run_dir(self.config).resolve(strict=False)
+        run_parent.mkdir(parents=True, exist_ok=True)
+        self._download_dir = Path(
+            tempfile.mkdtemp(prefix="ssrn_browser_", dir=str(run_parent))
+        ).resolve(strict=False)
+        self._run(self._start_browser())
+
+    def _load_browser_dependencies(self) -> None:
+        if self._uc and self._helpers:
+            return
+
+        script_dir = default_downloader_root() / "scripts"
+        if not script_dir.exists():
+            raise RuntimeError(f"ssrn-pdf-downloader scripts directory not found: {script_dir}")
+
+        script_dir_text = str(script_dir)
+        if script_dir_text not in sys.path:
+            sys.path.insert(0, script_dir_text)
+
+        try:
+            self._uc = importlib.import_module("nodriver")
+            self._helpers = importlib.import_module("ssrn_browser_flow")
+        except Exception as e:
+            raise RuntimeError(f"Could not import SSRN browser dependencies: {e}") from e
+
+    async def _start_browser(self) -> None:
+        self._browser = await self._uc.start(headless=False)
+        self._page = await self._browser.get("about:blank")
+
+    async def _close_browser(self) -> None:
+        page = self._page
+        browser = self._browser
+
+        if page:
+            with contextlib.suppress(Exception):
+                await page.aclose()
+
+        if browser:
+            with contextlib.suppress(Exception):
+                await browser.aclose()
+
+            process = getattr(browser, "_process", None)
+            if process and process.returncode is None:
+                with contextlib.suppress(Exception):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(Exception):
+                        process.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(process.wait(), timeout=5)
+
+            with contextlib.suppress(Exception):
+                util_module = importlib.import_module("nodriver.core.util")
+                util_module.get_registered_instances().discard(browser)
+
+    async def _download_to_session_dir(self, source: Dict[str, str]) -> Path:
+        if self._page is None or self._download_dir is None:
+            raise RuntimeError("SSRN browser session is not started")
+
+        page = self._page
+        helpers = self._helpers
+        download_dir = self._download_dir
+
+        await page.send(self._uc.cdp.page.navigate(source["page_url"]))
+        await helpers.wait_for_page_ready(page, timeout_seconds=_downloader_timeout())
+
+        delivery_timeout = _delivery_link_timeout()
+        links = await helpers.wait_for_delivery_links(
+            page,
+            timeout_seconds=delivery_timeout,
+        )
+        if not links:
+            raise RuntimeError(
+                f"{SSRN_NO_DOWNLOAD_LINK_ERROR} after {delivery_timeout} seconds"
+            )
+
+        for child in download_dir.iterdir():
+            if child.is_file():
+                child.unlink(missing_ok=True)
+
+        await page.send(self._uc.cdp.browser.set_download_behavior(
+            behavior="allow",
+            download_path=str(download_dir.resolve(strict=False)),
+        ))
+        await helpers.navigate_to_delivery(page, links[0])
+
+        pdf_src = await helpers.wait_for_pdf_download(page, str(download_dir))
+        if not pdf_src or not pdf_src.exists():
+            raise RuntimeError("PDF download did not complete within 90 seconds")
+
+        return pdf_src
