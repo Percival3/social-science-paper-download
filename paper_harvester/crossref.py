@@ -420,14 +420,16 @@ class CrossrefClient:
         url = f"{CROSSREF_API_BASE}/works"
         params = {
             'rows': rows,
-            'sort': 'published-print',
-            'order': 'desc',
             'select': 'DOI,title,author,container-title,published-print,published-online,issued,volume,issue,page,abstract,type,ISSN',
         }
         if cursor is not None:
             params['cursor'] = cursor
-        elif offset is not None:
-            params['offset'] = offset
+        else:
+            # published-* sorts are rejected by Crossref when a cursor is used.
+            params['sort'] = 'published-print'
+            params['order'] = 'desc'
+            if offset is not None:
+                params['offset'] = offset
         if query:
             params['query.container-title'] = query
         if filters:

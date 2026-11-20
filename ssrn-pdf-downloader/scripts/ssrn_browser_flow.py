@@ -4,12 +4,16 @@ import os
 from pathlib import Path
 
 
-CHALLENGE_MARKERS = (
-    "moment",
+CHALLENGE_TITLE_PREFIXES = (
+    "just a moment",
+    "one moment",
     "请稍候",
-    "cloudflare",
+    "attention required! | cloudflare",
     "正在进行安全验证",
-    "enable javascript and cookies",
+)
+CHALLENGE_BODY_MARKERS = (
+    "enable javascript and cookies to continue",
+    "正在进行安全验证",
 )
 
 
@@ -47,10 +51,11 @@ async def wait_for_page_ready(page, timeout_seconds: int = 90) -> None:
         await asyncio.sleep(2)
         title = await page.evaluate("document.title") or ""
         body = await page.evaluate('(document.body && document.body.innerText) || ""') or ""
-        page_text = f"{title}\n{body}".lower()
-        if not page_text.strip():
+        if not title.strip() and not body.strip():
             continue
-        if not any(marker in page_text for marker in CHALLENGE_MARKERS):
+        challenge_title = title.strip().lower().startswith(CHALLENGE_TITLE_PREFIXES)
+        challenge_body = any(marker in body.lower() for marker in CHALLENGE_BODY_MARKERS)
+        if not (challenge_title or challenge_body):
             await accept_cookie_banner(page)
             return
 
