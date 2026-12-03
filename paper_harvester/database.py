@@ -262,6 +262,13 @@ class Database:
         data.pop("row_number", None)
         return Download(**data)
 
+    @contextmanager
+    def write_transaction(self):
+        """Use one write transaction for dependent catalog reads and writes."""
+        with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield _TransactionalDatabase(self.db_path, conn)
+
     @staticmethod
     def _normalize_download_for_current_state(download: Download) -> None:
         """Keep file ownership only on successful current-state rows."""
@@ -668,6 +675,8 @@ class Database:
         status: Optional[str] = None,
         journal_id: Optional[str] = None,
         limit: Optional[int] = None,
+        *,
+        exclude_mirror: Optional[str] = None,
     ) -> List[Tuple[Download, Paper]]:
         """List current download states with optional filters, joined with papers."""
         query = """
@@ -692,6 +701,9 @@ class Database:
         if status:
             query += " AND d.status = ?"
             params.append(status)
+        if exclude_mirror:
+            query += " AND d.mirror IS NOT ?"
+            params.append(exclude_mirror)
         
         if journal_id:
             query += " AND p.journal_id = ?"
@@ -864,3 +876,13 @@ class Database:
                     (limit,)
                 ).fetchall()
             return [dict(row) for row in rows]
+
+
+class _TransactionalDatabase(Database):
+    def __init__(self, db_path: Path, connection: sqlite3.Connection):
+        self.db_path = db_path
+        self.connection = connection
+
+    @contextmanager
+    def _get_connection(self):
+        yield self.connection

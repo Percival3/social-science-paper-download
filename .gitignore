@@ -7,6 +7,7 @@
 data/
 !data/.gitkeep
 ssrn-pdf-downloader/papers/
+/integrations/papersearch/node_modules/
 
 # Local merged journal catalog; share the split journal lists instead
 期刊列表分组/期刊列表_260511_zpc.xlsx

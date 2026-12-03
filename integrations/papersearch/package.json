@@ -1,0 +1,7 @@
+{
+  "name": "paper-harvester-subscription",
+  "private": true,
+  "dependencies": {
+    "papersearch": "0.8.4"
+  }
+}

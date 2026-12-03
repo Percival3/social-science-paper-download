@@ -1,6 +1,6 @@
-# Paper Harvester - Sci-Hub Edition
+# Paper Harvester
 
-面向学术元分析的论文全文批量获取工具。从期刊列表出发，通过Sci-Hub镜像批量下载PDF全文，记录来源、生成可复现清单，支持大规模学术元分析研究。
+从期刊列表或 DOI 获取论文全文，按期刊、年份和期次归档 PDF，并记录每篇论文的下载来源。
 
 ## 核心功能
 
@@ -18,7 +18,34 @@
 
 ### 全文下载
 
-- **Sci-Hub Mirrors**：批量下载PDF全文
+三条链路共用 `DATA_DIR/fulltext/pdf`、文件命名规则和 `papers.sqlite`。在 `downloads.mirror` 中可以查看每篇论文的实际来源。
+
+| 链路 | 命令 | 适用范围 |
+| --- | --- | --- |
+| Sci-Hub 镜像 | `download` | 普通 DOI 走镜像 |
+| 官方来源 | `download --official-only` | NBER 和 SSRN 工作论文。普通 `download` 遇到这两类 DOI 也优先尝试官方来源，失败后可以回落到镜像 |
+| PaperSearch 机构订阅 | `download-papersearch` | 仅走学校订阅，来源记为 `papersearch-school`。前两条链路不会自动调用此命令 |
+
+### 通过 PaperSearch 下载订阅论文
+
+在已激活的项目 Python 环境中运行。首次部署需要 Node.js 22 或以上，在仓库根目录安装锁定版本的 PaperSearch 和它的机构扩展：
+
+```powershell
+npm ci --prefix integrations/papersearch
+node integrations/papersearch/node_modules/papersearch/dist/cli.js school install
+node integrations/papersearch/node_modules/papersearch/dist/cli.js school status --format text
+```
+
+使用本校订阅账号在 PaperSearch 打开的浏览器中完成首次登录。以下命令分别下载一篇论文和一个 UTF-8 DOI 清单（每行一个 DOI）：
+
+```powershell
+python run.py download-papersearch --doi 10.1257/aer.20131578
+python run.py download-papersearch --file data/doi_list.txt
+```
+
+多所学校可用时，可加 `--school "学校名称"` 指定本批机构。已有成功记录的 DOI 会跳过，包括已移至离线归档的论文。成功的 PDF 使用同一套 `{期刊全名}/{年份}/{期次}/{CODE}_{主标题}.pdf` 路径，重名按原规则追加 `_02`、`_03`。批次日志和上游原始清单位于 `DATA_DIR/manifests/papersearch/`；归档后的 PDF 路径以 `show` 或 `export-map` 为准。批次部分失败时会先归档成功项，再报告失败 DOI。用同一条 `download-papersearch --file` 命令重试即可。常规 `retry-failed` 只处理原有下载链路的失败记录。
+
+上游安装和学校登录说明见 [PaperSearch 中文指南](https://github.com/dr-dumpling/PaperSearch/blob/main/docs/guide.zh.md)。
 
 ## 输入文件
 
@@ -278,7 +305,7 @@ paper-harvester download --journal-id ... --mirror https://sci-hub.se
 - 完整性校验：SHA256哈希验证
 - 自动分批：`--interval` 和 `--max-batches` 可配合 `--limit` 使用；每批结束后重新筛选未成功 DOI，再等待指定分钟数进入下一批
 
-当前下载后端为 Sci-Hub 镜像解析与 PDF 直链下载；后续如果更换下载方式，建议保留 `download_papers` 的输入输出契约，即 DOI 列表、输出目录、成功/失败统计和 `downloads` 表记录。
+常规 `download` 命令使用 Sci-Hub 镜像解析和官方源 PDF 下载，后续扩展可复用 `download_papers` 的输入输出契约，即 DOI 列表、输出目录、成功/失败统计和 `downloads` 表记录。
 
 批次模式说明：
 

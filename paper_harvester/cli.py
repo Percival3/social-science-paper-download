@@ -1,6 +1,7 @@
 """
 Command-line interface for Paper Harvester.
 """
+import re
 import sys
 import time
 from datetime import datetime
@@ -12,6 +13,7 @@ from tqdm import tqdm
 
 from .config import load_config, validate_config, Config
 from .database import Database, Journal, Paper
+from .papersearch import download_subscriptions
 from .files import import_pdf_files, extract_text_from_pdfs
 from .journals import (
     import_journals_from_directory,
@@ -188,15 +190,15 @@ def _apply_download_limit(
 @click.option('--env-file', type=click.Path(exists=True), help='Path to .env file')
 @click.pass_context
 def cli(ctx, env_file):
-    """Paper Harvester - Sci-Hub Edition
-    
-    Batch download academic papers from Sci-Hub for meta-analysis research.
-    """
+    """Discover, download and archive academic papers for meta-analysis."""
     # Ensure context object exists
     ctx.ensure_object(dict)
     
     # Load configuration
     config = load_config(env_file)
+    ctx.obj['config'] = config
+    if ctx.invoked_subcommand == "download-papersearch":
+        return
     errors = validate_config(config)
     
     if errors:
@@ -208,8 +210,35 @@ def cli(ctx, env_file):
     
     # Ensure directories exist
     config.ensure_directories()
-    
-    ctx.obj['config'] = config
+
+
+@cli.command("download-papersearch")
+@click.option("--doi", multiple=True, help="Subscription DOI (repeatable).")
+@click.option("--file", "doi_file", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="UTF-8 file with one DOI per line.")
+@click.option("--school", help="Select a school for this PaperSearch batch.")
+@click.pass_context
+def download_papersearch(ctx, doi, doi_file, school):
+    """Download via institutional access into the shared PDF archive."""
+    values = list(doi)
+    if doi_file:
+        values.extend(doi_file.read_text(encoding="utf-8-sig").splitlines())
+    dois = list(dict.fromkeys(v.strip().lower().removeprefix("https://doi.org/") for v in values if v.strip()))
+    if not dois:
+        raise click.UsageError("Provide --doi or --file.")
+    for value in dois:
+        if not re.fullmatch(r"10\.\d{4,9}/\S+", value):
+            raise click.BadParameter(f"Invalid DOI: {value}")
+    db, config = get_db_and_config(ctx)
+    pending = []
+    for value in dois:
+        if _latest_download_is_success(db, value):
+            click.echo(f"{value}: already acquired")
+        else:
+            pending.append(value)
+    if pending:
+        _hydrate_missing_download_metadata(db, config, pending)
+        download_subscriptions(db, config, pending, school)
 
 
 # =============================================================================

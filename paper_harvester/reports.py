@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional, List
 from tqdm import tqdm
 
 from .database import Database, Download, Paper
+from .papersearch import SOURCE as PAPERSEARCH_SOURCE
 from .paths import build_pdf_path, is_non_downloadable_paper
 from .scihub import SciHubClient, download_papers
 
@@ -892,7 +893,7 @@ def retry_failed_downloads(
     Returns:
         Statistics dictionary
     """
-    downloads = db.list_downloads(status='failed', limit=limit)
+    downloads = db.list_downloads(status='failed', limit=limit, exclude_mirror=PAPERSEARCH_SOURCE)
     dois = [paper.doi for _, paper in downloads if paper.doi]
     retry_stats = download_papers(db, client, dois, output_dir, force=False)
 
