@@ -14,11 +14,32 @@ from paper_harvester.cli import cli
 from paper_harvester.config import Config
 from paper_harvester.database import Database, Download, Journal, Paper
 from paper_harvester.paths import build_pdf_path, suffixed_pdf_path
+from paper_harvester.papersearch import _archive_batch
 from paper_harvester.pdf_utils import calculate_sha256
 from paper_harvester.reports import retry_failed_downloads
 
 
 class SubscriptionArchiveTest(unittest.TestCase):
+    def test_runner_exit_after_verified_pdf_before_csv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Config(data_dir=Path(temp))
+            db = Database(config.db_path)
+            paper = Paper("10.1234/ledger", "Verified paper")
+            db.insert_paper(paper)
+            batch = config.manifests_dir / "papersearch" / "batch"
+            run = batch / "_run" / "run"
+            run.mkdir(parents=True)
+            pdf = batch / "one.pdf"
+            pdf.write_bytes(b"%PDF" + b"0" * 1100)
+            item = {"doi": paper.doi, "path": str(pdf), "status": "ok", "stages": [
+                {"stage": "entitled_access", "status": "ok", "path": str(pdf), "trace": {"identity": "verified"}}
+            ]}
+            (run / "items.jsonl").write_text(json.dumps(item) + '\n{"doi":', encoding="utf-8")
+            _archive_batch(db, config, {paper.doi: paper}, batch, datetime.now(), 3221226505)
+            record = db.get_download_by_doi(paper.doi)
+            self.assertEqual(record.status, "success")
+            self.assertEqual(calculate_sha256(config.data_dir / record.file_path), record.sha256)
+
     def test_mixed_batch_and_cross_route_deduplication(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Config(data_dir=Path(temp) / "data")

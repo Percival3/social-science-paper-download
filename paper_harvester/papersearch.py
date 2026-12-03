@@ -138,13 +138,39 @@ def download_subscriptions(db: Database, config: Config, dois: list[str], school
     # PaperSearch builds its per-DOI CSV from the run ledger.
     env = {**os.environ, "PAPER_SEARCH_RUNLOG": "1", "PAPER_SEARCH_RUNLOG_DIR": str(runs / "ledger")}
     result = subprocess.run([*command, "run", "download_batch", "--json-args", f"@{args}"], env=env)
+    _archive_batch(db, config, papers, batch, started, result.returncode)
 
-    # The index can contain successful papers even when the batch failed partway.
+
+def _batch_rows(batch: Path):
     index = batch / "_run/article_index.csv"
     rows = {}
     if index.is_file():
         with index.open(encoding="utf-8-sig", newline="") as stream:
             rows = {row["doi"].lower(): row for row in csv.DictReader(stream)}
+
+    # On Windows the runner can exit after verifying the PDFs, before its final
+    # CSV flush. The batch-local ledger already contains each completed result.
+    for ledger in sorted((batch / "_run").glob("*/items.jsonl")):
+        with ledger.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # An interrupted append may leave an incomplete line.
+                doi = (item.get("doi") or "").lower()
+                pdf = item.get("path")
+                if not doi or doi in rows or item.get("status") != "ok" or not pdf:
+                    continue
+                if any(stage.get("stage") == "entitled_access" and stage.get("status") == "ok"
+                       and stage.get("path") == pdf and stage.get("trace", {}).get("identity") == "verified"
+                       for stage in item.get("stages", [])):
+                    rows[doi] = {"status": "成功", "source": "机构下载", "pdf": pdf,
+                                 "title": item.get("title") or "", "reason": ""}
+    return rows
+
+
+def _archive_batch(db, config, papers, batch, started, returncode):
+    rows = _batch_rows(batch)
     failed = 0
     for doi, paper in papers.items():
         try:
@@ -164,5 +190,7 @@ def download_subscriptions(db: Database, config: Config, dois: list[str], school
         except (OSError, ValueError) as exc:
             failed += 1
             _record_failure(db, doi, str(exc), started)
-    if failed or result.returncode:
-        raise click.ClickException(f"PaperSearch failed for {failed}/{len(papers)} (exit {result.returncode}). Batch records: {batch}")
+    if failed:
+        raise click.ClickException(f"PaperSearch failed for {failed}/{len(papers)} (exit {returncode}). Batch records: {batch}")
+    if returncode:
+        click.echo(f"All {len(papers)} PDFs accounted for despite PaperSearch exit {returncode}.", err=True)
