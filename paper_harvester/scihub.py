@@ -95,12 +95,6 @@ def official_pdf_source_for_doi(doi: str) -> Optional[Dict[str, str]]:
     return _official_source_for_doi(doi)
 
 
-def _allows_numbered_collision_for_doi(doi: str) -> bool:
-    """Return whether a DOI family should keep _02/_03 collision variants."""
-    source = official_pdf_source_for_doi(doi) or {}
-    return source.get("source") == "nber-official"
-
-
 def _stored_path_candidates(data_dir: Path, file_path: Path) -> set[str]:
     """Return likely DB spellings for a PDF path."""
     candidates = {str(file_path)}
@@ -163,12 +157,10 @@ def _choose_collision_safe_output_path(
     doi: str,
     success_path_owners: Dict[str, set[str]],
     force: bool,
-    allow_numbered_collision: bool = False,
     max_suffix: int = 999,
 ) -> tuple[Optional[Path], Optional[str]]:
     """Choose a PDF path without overwriting a different DOI's successful file."""
     doi_key = doi.lower()
-    base_key = path_identity_key(data_dir, base_path)
     base_owners = _success_path_owners_for_candidate(
         db=db,
         data_dir=data_dir,
@@ -176,20 +168,11 @@ def _choose_collision_safe_output_path(
         owner_cache=success_path_owners,
     )
 
-    other_base_owners = sorted(owner for owner in base_owners if owner != doi_key)
-    if other_base_owners and not allow_numbered_collision:
-        return (
-            None,
-            "Target path already belongs to DOI(s) "
-            f"{', '.join(other_base_owners)}: {base_path.relative_to(data_dir)}",
-        )
-
     if not base_owners and base_path.exists() and not force:
         return None, f"Untracked target path already exists: {base_path.relative_to(data_dir)}"
 
     for suffix in range(1, max_suffix + 1):
         candidate = suffixed_pdf_path(base_path, suffix)
-        key = path_identity_key(data_dir, candidate)
         owners = _success_path_owners_for_candidate(
             db=db,
             data_dir=data_dir,
@@ -1088,7 +1071,6 @@ def download_papers(
                 doi=doi,
                 success_path_owners=success_path_owners,
                 force=force,
-                allow_numbered_collision=_allows_numbered_collision_for_doi(doi),
             )
             if output_path is None:
                 now = datetime.now()

@@ -47,6 +47,7 @@ async def accept_cookie_banner(page) -> None:
 
 
 async def wait_for_page_ready(page, timeout_seconds: int = 90) -> None:
+    saw_challenge = False
     for _ in range(max(1, timeout_seconds // 2)):
         await asyncio.sleep(2)
         title = await page.evaluate("document.title") or ""
@@ -58,10 +59,13 @@ async def wait_for_page_ready(page, timeout_seconds: int = 90) -> None:
         if not (challenge_title or challenge_body):
             await accept_cookie_banner(page)
             return
+        saw_challenge = True
 
-    raise RuntimeError(
-        f"SSRN page did not finish loading or Cloudflare challenge did not resolve within {timeout_seconds} seconds"
-    )
+    if saw_challenge:
+        raise RuntimeError(
+            f"SSRN page did not finish loading or Cloudflare challenge did not resolve within {timeout_seconds} seconds"
+        )
+    raise RuntimeError(f"SSRN page load timed out after {timeout_seconds} seconds")
 
 
 async def get_delivery_links(page) -> list[str]:
@@ -103,6 +107,12 @@ async def click_download_gate(page) -> dict:
     raw = await page.evaluate(
         """
         JSON.stringify((() => {
+            const body = document.body?.innerText.toLowerCase() || '';
+            if (document.title.trim().toLowerCase() === 'page cannot be found' &&
+                body.includes('the page you are looking for cannot be found')) {
+                return { clicked: false, text: '', notFound: true };
+            }
+
             const elements = Array.from(document.querySelectorAll(
                 'button, a, [role="button"], input[type="button"], input[type="submit"]'
             ));
@@ -157,6 +167,8 @@ async def wait_for_pdf_download(page, download_dir: str, timeout_seconds: int = 
         if pdf_files:
             return Path(download_dir) / pdf_files[0]
 
-        await click_download_gate(page)
+        gate = await click_download_gate(page)
+        if gate.get("notFound"):
+            raise RuntimeError("SSRN reports that the PDF download page cannot be found")
 
     return None

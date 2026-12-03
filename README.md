@@ -77,6 +77,7 @@ data/
 - 原始全文和数据库不提交到 Git
 - PDF 按期刊、年份、期次分层保存，文件夹结构为 `{期刊全名}/{年份}/{issue三位}`，例如 `Journal of Finance/2024/001`
 - PDF 文件名使用 `{期刊ID三位}{年份四位}{volume四位}{issue三位}_{主标题}.pdf`，例如 `07520200124001_The Effect of Unions on Employment.pdf`
+- SSRN 的文件名在主标题后追加作者名单中第一个有记录的姓氏，例如 `22720020000000_The Guarantees of Freedom_La Porta.pdf`。姓氏全部缺失时使用主标题。
 - 期刊 ID 来自合并后的 `期刊列表_260511_zpc.xlsx`，例如第 1 本为 `001`、第 10 本为 `010`
 - 如果 Crossref 元数据缺年份、volume 或 issue，分别用 `0000` / `0000` / `000` 占位；超出固定位数时保留完整数字，不截断
 - `Book Review`、`Correction`、`Introduction`、`Front Matter`、`Index` 等非论文主标题会在下载前跳过并记录为 `skipped`

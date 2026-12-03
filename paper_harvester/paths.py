@@ -11,6 +11,7 @@ from .database import Database, Journal, Paper
 
 
 WINDOWS_RESERVED_CHARS = r'<>:"/\|?*'
+MAX_PDF_TITLE_LENGTH = 180
 NON_DOWNLOAD_MAIN_TITLES = {
     "acknowledgements",
     "acknowledgments",
@@ -95,7 +96,7 @@ def main_title(value: Optional[str], fallback: str = "untitled") -> str:
 
     text = "".join("_" if char in WINDOWS_RESERVED_CHARS else char for char in text)
     text = re.sub(r"\s+", " ", text).strip(" .")
-    return (text or fallback)[:180]
+    return (text or fallback)[:MAX_PDF_TITLE_LENGTH]
 
 
 def normalized_main_title(value: Optional[str]) -> str:
@@ -293,12 +294,24 @@ def build_pdf_path(db: Database, pdf_dir: Path, paper: Paper) -> Path:
     """Build the managed PDF path for a paper using the project code rule."""
     year = numeric_code(paper.published_year, 4)
     issue = numeric_code(paper.issue, 3)
+    title = main_title(paper.title)
+    if (paper.journal_id or "").lower() == "ssrn":
+        for author in paper.authors or []:
+            family = author.get("family") if isinstance(author, dict) else None
+            if not isinstance(family, str):
+                continue
+            surname = sanitize_path_part(html.unescape(family), fallback="")
+            surname = surname[:MAX_PDF_TITLE_LENGTH - 2].rstrip(" .")
+            if surname:
+                title_limit = MAX_PDF_TITLE_LENGTH - len(surname) - 1
+                title = f"{title[:title_limit].rstrip(' .')}_{surname}"
+                break
     return (
         pdf_dir
         / journal_folder(db, paper)
         / year
         / issue
-        / f"{paper_code(db, paper)}_{main_title(paper.title)}.pdf"
+        / f"{paper_code(db, paper)}_{title}.pdf"
     )
 
 
