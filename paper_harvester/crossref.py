@@ -43,7 +43,7 @@ CROSSREF_SOURCE_RULES: Dict[str, Dict[str, Any]] = {
         "prefix": "10.3386",
         "type": "report",
     },
-    # SSRN research papers are registered as SSRN Electronic Journal items.
+    # Crossref registers SSRN papers both with and without a journal ISSN.
     "ssrn": {
         "journal_id": "ssrn",
         "title": "SSRN",
@@ -51,12 +51,12 @@ CROSSREF_SOURCE_RULES: Dict[str, Dict[str, Any]] = {
         "publisher": "工作论文",
         "issn": "1556-5068",
         "prefix": "10.2139",
-        "type": "journal-article",
     },
 }
 
 NBER_SOURCE_DOI = re.compile(r"^10\.3386/[wth]\d+$", re.IGNORECASE)
 SSRN_SOURCE_DOI = re.compile(r"^10\.2139/ssrn\.\d+$", re.IGNORECASE)
+SSRN_WORK_TYPES = frozenset({"journal-article", "posted-content"})
 
 
 def normalize_journal_title(title: Optional[str]) -> str:
@@ -344,9 +344,6 @@ def parse_crossref_item(item: Dict[str, Any]) -> Optional[Paper]:
             else:
                 published_date = str(date_parts[0])
         
-        # Extract journal info
-        journal_title = item.get('container-title', [None])[0]
-        
         # Extract abstract (rarely available in Crossref)
         abstract = item.get('abstract')
         
@@ -556,6 +553,8 @@ class CrossrefClient:
         filters: Optional[Dict[str, str]] = None,
         max_results: Optional[int] = None,
         expected_journal_title: Optional[str] = None,
+        *,
+        ssrn_only: bool = False,
     ) -> Iterator[Paper]:
         """
         Get all works matching query, with pagination.
@@ -563,11 +562,12 @@ class CrossrefClient:
         Args:
             query: Search query string
             max_results: Maximum number of results (None for all)
+            ssrn_only: Keep SSRN DOIs registered as articles or posted content
             
         Yields:
             Paper objects
         """
-        rows = 100
+        rows = 500 if ssrn_only else 100
         cursor = "*"
         page = 0
         total_seen = 0
@@ -597,6 +597,11 @@ class CrossrefClient:
             total_seen += len(items)
             
             for item in items:
+                if ssrn_only and (
+                    item.get("type") not in SSRN_WORK_TYPES
+                    or not SSRN_SOURCE_DOI.fullmatch(item.get("DOI") or "")
+                ):
+                    continue
                 if not crossref_item_matches_journal(item, expected_journal_title):
                     continue
 
@@ -662,6 +667,9 @@ def discover_papers_for_journal(
     # Some sources in the spreadsheet need source-specific Crossref filters
     # instead of title search, such as NBER reports or SSRN research papers.
     source_rule = get_source_rule(journal.title)
+    if journal_id == "ssrn":
+        source_rule = CROSSREF_SOURCE_RULES["ssrn"]
+    ssrn_only = source_rule is not None and source_rule["journal_id"] == "ssrn"
     issn = journal.issn or journal.eissn or (source_rule.get("issn") if source_rule else None)
     if not issn and not source_rule:
         resolved_issns = client.resolve_journal_issns(journal.title)
@@ -684,7 +692,7 @@ def discover_papers_for_journal(
     # journal-article and must be handled by the download classification layer.
     work_type = source_rule.get("type") if source_rule else "journal-article"
     filters = build_crossref_filters(
-        issn=issn,
+        issn=None if ssrn_only else issn,
         from_year=from_year,
         until_year=until_year,
         doi_prefix=source_rule.get("prefix") if source_rule else None,
@@ -699,6 +707,7 @@ def discover_papers_for_journal(
                     query,
                     filters=filters,
                     expected_journal_title=expected_journal_title,
+                    ssrn_only=ssrn_only,
                 )
             )
         except Exception as e:
@@ -710,6 +719,7 @@ def discover_papers_for_journal(
         query,
         filters=filters,
         expected_journal_title=expected_journal_title,
+        ssrn_only=ssrn_only,
     ):
         paper.journal_id = journal_id
         

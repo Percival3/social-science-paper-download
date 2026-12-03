@@ -267,6 +267,8 @@ paper-harvester discover --journal-id journal_of_finance --from-year 2020 --unti
 
 `discover` 阶段只写入 Crossref 元数据，不下载全文。Crossref 分页请求会重试；如果连续失败，命令会显式报错，避免只保存部分页却显示成功。
 
+通过 `discover --journal-id ssrn` 查询 SSRN 时，默认收录 DOI 形如 `10.2139/ssrn.1234567` 的 `journal-article` 和 `posted-content`（包括预印本和工作论文），以便纳入没有期刊 ISSN 的记录。
+
 ### 下载全文
 
 ```powershell
